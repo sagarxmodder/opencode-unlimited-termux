@@ -122,6 +122,38 @@ Two healthy WARP exits were registered; the proxy reported
 - **Device cleanup:** toota `hope2333-mirrorlist` dpkg record
   `--force-remove-reinstreq` se hataya; custom apt sources intact hain.
 
+## Session store: `insert into "part"` failures
+
+Symptom: a run dies while saving its answer with an SQLite error on
+`insert into "part"` (v1) or `insert into "session_part"` (v2). Nothing is
+corrupt — the writer just lost the store. Order of checks:
+
+1. **Two opencode processes on one store.** A background `opencode serve` or a
+   leftover `--continue` run holds the write lock. `pkill -f opencode`, then
+   retry; the session file is fine.
+2. **Layout mismatch.** A v2 build pointed at a v1 store (or the reverse) has
+   no matching tables. `scripts/oc-ver .` prints the active build; the store
+   must match it (`session`/`message`/`part` for 1.19.x,
+   `session_v2`/`session_message`/`session_part` for 2.3.x).
+3. **Trimmed store.** After an aggressive cleanup the `part` table may miss
+   indexes the writer expects. Rebuild with
+   `sqlite3 store.db 'VACUUM; PRAGMA integrity_check;'` before re-running.
+
+To bring a session back instead of re-asking the question:
+
+```
+scripts/session-restore.py ~/.local/share/opencode/store.db backup.json
+scripts/session-restore.py store.db backup.json --force --version 2.3.0
+```
+
+It detects v1 vs v2 layout, rebuilds deterministic `msg_`/`prt_` ids, and is
+idempotent — an existing session id is skipped unless `--force` is passed.
+
+Separately: the v1 plugin registers its tools through `@opencode-ai/plugin`
+and falls back to `zod`, then to "no tools". If the lane loads but the
+`unlimited_*` tools are missing, one of those two imports failed inside the
+plugin sandbox; `~/.local/share/opencode/unlimited-lane.log` names the step.
+
 ## Remaining limits
 
 - Cloudflare's WARP pool is shared. A rotation can occasionally hand back a
