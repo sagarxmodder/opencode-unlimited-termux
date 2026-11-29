@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Manual identity rotation: recycle the WARP exit pool and show the new egress.
 set -u
 

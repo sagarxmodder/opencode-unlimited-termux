@@ -1,9 +1,14 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Doctor — what is alive and what needs attention.
 set -u
 
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
+
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
+: "${OUC_BIN_NAME:=warp-minimal}"
+BIN="${OUC_WARP_BIN:-$DEST/bin/$OUC_BIN_NAME}"
 
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
@@ -15,12 +20,27 @@ echo "  opencode-unlimited warp — doctor"
 echo "  ==============================="
 echo ""
 
-command -v proot >/dev/null 2>&1 && ok "proot present" || bad "proot missing — pkg install proot"
+ok "platform: $OUC_OS/$OUC_ARCH ($OUC_BIN_NAME)"
+if [ "$OUC_USE_PROOT" = 1 ]; then
+  command -v proot >/dev/null 2>&1 && ok "proot present" || bad "proot missing — pkg install proot"
+fi
+if [ -f "$DEST/.no-warp" ]; then
+  warn "tunnel disabled for this host (.no-warp)"
+elif [ ! -f "$BIN" ]; then
+  bad "warp-minimal missing — rerun the installer"
+elif [ ! -x "$BIN" ]; then
+  bad "warp-minimal not executable — bash $DEST/scripts/warp-start.sh (self-heals)"
+else
+  ok "warp-minimal binary: $BIN"
+fi
 
 REAL=""
-for c in /data/data/com.termux/files/usr/bin/opencode \
-         "${PREFIX:-/data/data/com.termux/files/usr}/bin/opencode" \
-         "$HOME/.opencode/bin/opencode"; do
+for c in "$(command -v opencode 2>/dev/null)" \
+         "${PREFIX:-}/bin/opencode" \
+         "$HOME/.opencode/bin/opencode" \
+         "$HOME/.opencode/bin/opencode.exe"; do
+  [ -n "$c" ] || continue
+  [ "$c" = "$HOME/.local/bin/opencode" ] && continue
   [ -x "$c" ] && REAL="$c" && break
 done
 if [ -n "$REAL" ]; then

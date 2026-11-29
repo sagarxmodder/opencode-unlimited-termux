@@ -47,6 +47,50 @@ Direct commands: `oc` (menu shortcut), `opencode run "..."` (one-shot lane),
 `opencode-unlimited-hop`, `opencode-unlimited-doctor`,
 `opencode-unlimited-start`, `opencode-unlimited-stop`.
 
+### Native Linux terminal (amd64 / arm64)
+
+Same no-root lane, no proot, no systemd:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sagarxmodder/opencode-unlimited-termux/main/get.sh | bash
+```
+
+`get.sh` detects `uname -s`/`uname -m`, downloads the matching
+`warp-minimal_<version>_linux_<arch>` release, verifies `checksums.txt`, and
+installs into `~/.local/share/opencode-unlimited-warp`. The legacy
+systemd/TUN edition below is still available with `| bash -s -- --systemd`.
+
+## Windows (native, no admin)
+
+PowerShell 5.1+, amd64 or arm64. No WSL, no service, no admin prompt:
+
+```powershell
+irm https://raw.githubusercontent.com/sagarxmodder/opencode-unlimited-termux/main/get.ps1 | iex
+```
+
+The bootstrap downloads the repo archive and runs `install-windows.ps1`, which:
+
+1. downloads `warp-minimal_<version>_windows_<arch>.zip` from the pinned
+   upstream release and verifies it against `checksums.txt`
+2. writes the runtime to `%LOCALAPPDATA%\opencode-unlimited-warp`
+   (`bin\`, `scripts\`, `etc\`, `logs\`, `run\`, `config.json`)
+3. sets user-scope `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (with a
+   `NO_PROXY` list for loopback/LAN) and prepends `bin\` to the user `PATH`
+4. installs the lane plugin into `%USERPROFILE%\.config\opencode\plugins`
+5. drops `oc.cmd`, `oc-start.cmd`, `oc-stop.cmd`, `oc-status.cmd`,
+   `oc-doctor.cmd` in `bin\`
+
+```powershell
+oc            # start lane (quiet) + opencode
+oc-status     # lane health + egress IP
+oc-doctor     # full diagnostics
+oc-stop       # stop lane
+```
+
+Flags: `-NoPlugin`, `-NoOpencode`, `-NoEnv`, `-Autostart` (logon scheduled
+task), `-Uninstall`, `-Proxy http://127.0.0.1:8799`, `-Dest <path>`.
+Pass them through the one-liner via `$env:OUC_ARGS`.
+
 ## zycron-ai — local-first AI coding agent
 
 Standalone Node service + browser UI in `zycron-ai/`. Zero npm dependencies,
@@ -70,6 +114,7 @@ npm test                  # node --test
 
 - [`README-WARP-LANE.md`](README-WARP-LANE.md) — lane install, menu, plugin, limits
 - [`README-TERMUX.md`](README-TERMUX.md) — Termux history + current quick start
+- [`install-windows.ps1`](install-windows.ps1) — native Windows installer source
 - [`docs/RECOVERY.md`](docs/RECOVERY.md) — fixes, failures, exact commands
 - [`docs/GITHUB-SOURCES.md`](docs/GITHUB-SOURCES.md) — sources checked/adopted
 - [`docs/OPENCODE-INSTALL.md`](docs/OPENCODE-INSTALL.md) — opencode install help
@@ -183,7 +228,11 @@ No traffic leaves at all — that's by design. The keeper repairs the tunnel in 
 Your TUI session picked an edge whose bucket is full for that model. Close and reopen opencode — each launch picks a fresh random edge. The guard handles the /64 side automatically.
 
 **Does this work on Mac / Windows?**
-The scripts are Linux (systemd). WSL2 counts as Linux and is what I use daily. Mac would need the keeper adapted to launchd — haven't needed it.
+The lane works on Android/Termux, native Linux (amd64/arm64) and Windows
+(PowerShell installer, no admin). macOS downloads the `darwin` release
+automatically; the menu/shim pieces are bash and work under the system bash,
+but I don't test there. The systemd/TUN edition below is Linux-only; WSL2
+counts as Linux and is what I use daily.
 
 **Is it unlimited though?**
 For a single human's normal use — yes, in practice. You're not going to hit walls you can't rotate out of. Don't be a robot about it.

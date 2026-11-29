@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # opencode-unlimited warp lane — Termux uninstaller
 #
 # Removes the lane runtime, launchers and opencode config hooks.

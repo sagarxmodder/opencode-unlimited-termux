@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # opencode-unlimited warp lane (Termux / Android, no root)
 #
 # opencode -> HTTPS_PROXY/HTTP_PROXY/ALL_PROXY -> warp-minimal (localhost)
@@ -38,8 +38,10 @@ resolve_real() {
   done
   [ -n "$pick" ] && { printf '%s\n' "$pick"; return 0; }
   for c in "${PREFIX:-}/bin/opencode" \
+           /usr/local/bin/opencode /usr/bin/opencode \
            "$HOME/.local/bin/opencode" \
            "$HOME/.opencode/bin/opencode" \
+           "$HOME/.opencode/bin/opencode.exe" \
            "${PREFIX:-}/bin"/opencode-[0-9]*; do
     [ -n "$c" ] || continue
     [ -x "$c" ] || continue
@@ -61,6 +63,8 @@ if [ -z "$REAL" ]; then
 
 Termux par install:
     pkg update && pkg install opencode
+Linux/macOS par install:
+    curl -fsSL https://opencode.ai/install | bash
 
 Agar Android 11+ par TUI crash hota hai (Pointer exceeds safe integer range),
 yeh native Termux builds try karo (Nov 13-14, 2026):

@@ -1,11 +1,13 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Check GitHub for a newer warp-minimal release and upgrade safely.
 set -u
 
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PKG_DIR="${OUC_PKG_DIR:-/storage/emulated/0/opencode-unlimited-termux}"
-BIN="$DEST/bin/warp-minimal"
-REPO="Deury08/warp-minimal"
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
+BIN="${OUC_WARP_BIN:-$DEST/bin/$OUC_BIN_NAME}"
+REPO="$OUC_WARP_REPO"
 API="https://api.github.com/repos/$REPO/releases/latest"
 
 if [ -t 1 ]; then
@@ -54,18 +56,20 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/warp-upgrade.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
-URL="https://github.com/$REPO/releases/download/$LATEST/warp-minimal_${LATEST}_linux_arm64.tar.gz"
+ASSET="warp-minimal_${LATEST}_${OUC_OS}_${OUC_ARCH}"
+case "$OUC_OS" in windows) EXT=zip ;; *) EXT=tar.gz ;; esac
+URL="https://github.com/$REPO/releases/download/$LATEST/${ASSET}.${EXT}"
 SUMURL="https://github.com/$REPO/releases/download/$LATEST/checksums.txt"
 
 printf '        %s…%s downloading %s ' "$CD" "$C0" "$LATEST"
-if ! curl -fsSL --noproxy '*' -m 180 "$URL" -o "$TMP/wm.tar.gz"; then
+if ! curl -fsSL --noproxy '*' -m 180 "$URL" -o "$TMP/wm.$EXT"; then
   printf '\n'; bad "download fail: $URL"; exit 1
 fi
 printf 'ok\n'
 
 if curl -fsSL --noproxy '*' -m 60 "$SUMURL" -o "$TMP/checksums.txt" 2>/dev/null; then
-  EXPECT="$(grep 'linux_arm64.tar.gz' "$TMP/checksums.txt" | awk '{print $1}' | head -n1)"
-  ACTUAL="$(sha256sum "$TMP/wm.tar.gz" | awk '{print $1}')"
+  EXPECT="$(awk -v a="${ASSET}.${EXT}" 'index($2, a) {print $1; exit}' "$TMP/checksums.txt")"
+  ACTUAL="$(ouc_sha256 "$TMP/wm.$EXT")"
   if [ -n "$EXPECT" ] && [ "$EXPECT" = "$ACTUAL" ]; then
     ok "checksum verified"
   else
@@ -76,8 +80,13 @@ else
   warn "checksums.txt nahi mila — checksum skip"
 fi
 
-tar -xzf "$TMP/wm.tar.gz" -C "$TMP" || { bad "extract fail"; exit 1; }
-NEW="$(find "$TMP" -type f -name warp-minimal | head -n1)"
+if [ "$EXT" = zip ]; then
+  unzip -q "$TMP/wm.zip" -d "$TMP/x" || { bad "extract fail"; exit 1; }
+else
+  mkdir -p "$TMP/x"
+  tar -xzf "$TMP/wm.tar.gz" -C "$TMP/x" || { bad "extract fail"; exit 1; }
+fi
+NEW="$(find "$TMP/x" -type f -name "$OUC_BIN_NAME" | head -n1)"
 [ -n "$NEW" ] || { bad "binary archive mein nahi mila"; exit 1; }
 
 BACKUP="$DEST/bin/warp-minimal.bak.$(date +%Y%m%d-%H%M%S)"
@@ -85,7 +94,7 @@ cp "$BIN" "$BACKUP" 2>/dev/null || true
 
 bash "$DEST/scripts/warp-stop.sh" >/dev/null 2>&1 || true
 cp "$NEW" "$BIN" && chmod 700 "$BIN" || { bad "replace fail"; exit 1; }
-sha256sum "$BIN" > "$DEST/bin/warp-minimal.sha256" 2>/dev/null || true
+ouc_sha256 "$BIN" > "$DEST/bin/warp-minimal.sha256" 2>/dev/null || true
 
 printf '        %s…%s starting upgraded daemon ' "$CD" "$C0"
 if ! bash "$DEST/scripts/warp-start.sh" >/dev/null 2>&1; then

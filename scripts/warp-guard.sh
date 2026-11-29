@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Quota-wall guard. Tails opencode's own log and recycles the WARP pool when a
 # free-limit line lands. warp-minimal already rotates on upstream 429/403; this
 # is the belt-and-suspenders path and gives you a timestamped record.

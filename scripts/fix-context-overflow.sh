@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Fix "Your request resulted in more tokens than this model's maximum context
 # length allows" on the free lane.
 #

@@ -40,6 +40,30 @@ Yeh:
 Agar `opencode` missing hai to installer recommendations dikha kar rukega
 (default). Components only install karne hain to `--no-opencode`.
 
+## Platforms
+
+`scripts/platform.sh` detects OS/arch and picks the upstream release asset:
+
+| Host | Asset | Runtime |
+|---|---|---|
+| Android/Termux (aarch64, armv7, x86_64) | `linux_<arch>` | proot shim for DNS + hosts |
+| Linux (amd64/arm64) | `linux_<arch>` | native, no proot |
+| macOS (amd64/arm64) | `darwin_<arch>` | native, no proot |
+| Windows (amd64/arm64) | `windows_<arch>.zip` | `install-windows.ps1` |
+
+Android only sets `OUC_USE_PROOT=1`; every other host runs the binary directly.
+Override detection with `OUC_OS` / `OUC_ARCH` / `OUC_BIN_NAME` when cross-testing.
+
+Windows install (PowerShell, no admin):
+
+```powershell
+irm https://raw.githubusercontent.com/sagarxmodder/opencode-unlimited-termux/main/get.ps1 | iex
+```
+
+That runs `install-windows.ps1`, which verifies the zip against `checksums.txt`,
+installs to `%LOCALAPPDATA%\opencode-unlimited-warp`, sets user `HTTPS_PROXY` +
+`PATH`, installs the lane plugin, and writes `oc*.cmd` launchers.
+
 ## Use
 
 ```sh
@@ -119,7 +143,8 @@ because those hosts refuse or drop traffic coming from Cloudflare WARP exits
 
 | Path | Role |
 |---|---|
-| `bin/warp-minimal` | WARP MASQUE proxy binary (linux/arm64, v0.4.0, SHA-256 verified) |
+| `bin/warp-minimal` | WARP MASQUE proxy binary (per-platform, v0.4.0, SHA-256 verified) |
+| `scripts/platform.sh` | OS/arch detection, asset naming, checksum + download helpers |
 | `bin/opencode-shim` | `~/.local/bin/opencode` as installed |
 | `zycron-ai/` | local-first AI chat + coding agent (free routing, approvals, workspace) |
 | `scripts/menu.sh` | main UI (1 opencode, 2 status, doctor/logs) |

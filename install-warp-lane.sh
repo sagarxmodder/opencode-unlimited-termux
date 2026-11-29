@@ -1,16 +1,22 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# opencode-unlimited warp lane — Termux installer
+#!/usr/bin/env bash
+# opencode-unlimited warp lane — installer (Termux/Android, Linux, macOS)
 #
 # Installs a no-root, no-systemd, no-TUN lane:
 #   opencode -> localhost HTTP proxy -> warp-minimal (Cloudflare WARP MASQUE)
 #
-# Files stay on /sdcard as the distribution copy; runtime lives in
-# ~/.local/share/opencode-unlimited-warp.
+# Files stay in the distribution dir; runtime lives in
+# ~/.local/share/opencode-unlimited-warp. On Termux the bundled arm64
+# binary is used; elsewhere the pinned upstream release for this
+# OS/arch is downloaded and checksum-verified.
 set -u
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
-PROXY="http://127.0.0.1:8789"
+
+# shellcheck source=scripts/platform.sh
+. "$SRC/scripts/platform.sh" || { printf 'platform.sh missing\n' >&2; exit 1; }
+PORT="$(ouc_proxy_port "${OUC_WARP_PROXY:-http://127.0.0.1:8789}")"
+PROXY="http://127.0.0.1:$PORT"
 NO_OPENCODE=0
 
 for arg in "$@"; do
@@ -52,10 +58,8 @@ die()  { bad "$*"; printf '\n'; exit 1; }
 banner() {
   printf '\n'
   printf '  %s╭────────────────────────────────────────────────────────────╮%s\n' "$CC" "$C0"
-  printf '    %sOPENCODE UNLIMITED%s  %s·  WARP LANE%s
-' "$CB" "$C0" "$CGY" "$C0"
-  printf '    Termux · no-root · no-systemd                 %s@ItzSagarOp%s
-' "$CD" "$C0"
+  printf '    %sOPENCODE UNLIMITED%s  %s·  WARP LANE%s\n' "$CB" "$C0" "$CGY" "$C0"
+  printf '    %s · no-root · no-systemd                 %s@ItzSagarOp%s\n' "$OUC_OS/$OUC_ARCH" "$CD" "$C0"
   printf '  %s╰────────────────────────────────────────────────────────────╯%s\n' "$CC" "$C0"
   printf '    %sinstall plan%s  %s1 env · 2 opencode · 3 files · 4 tunnel · 5 launcher · 6 plugin%s\n' "$CB" "$C0" "$CD" "$C0"
 }
@@ -64,71 +68,91 @@ banner
 
 # ---------------------------------------------------------------- 1. env
 section "Environment"
-ARCH="$(uname -m 2>/dev/null || echo unknown)"
 WARP_OK=1
-case "$ARCH" in
-  aarch64|arm64)
-    ok "architecture: $ARCH (native warp-minimal)" ;;
-  x86_64|amd64)
-    WARP_OK=0
-    PROXY=""
-    warn "architecture: $ARCH — bundled warp-minimal is arm64-only"
-    warn "WARP tunnel skipped: lane runs direct (failover + context guard still active)" ;;
+case "$OUC_OS" in
+  android|linux|darwin) ok "platform: $OUC_OS/$OUC_ARCH" ;;
+  windows) die "Windows par install-windows.ps1 use karo (Git Bash me mat chalao)" ;;
+  *) die "unsupported platform: $(uname -s 2>/dev/null) / $(uname -m 2>/dev/null)" ;;
+esac
+case "$OUC_ARCH" in
+  arm64|amd64) ok "architecture: $OUC_ARCH (native warp-minimal)" ;;
   *)
-    die "unsupported architecture: $ARCH (arm64 ya x86_64 chahiye)" ;;
+    WARP_OK=0
+    warn "architecture: $OUC_ARCH — koi upstream asset nahi"
+    warn "WARP tunnel skipped: lane runs direct (failover + context guard still active)" ;;
 esac
 
-if [ -n "${PREFIX:-}" ]; then
-  case "$PREFIX" in
-    *com.termux*) ok "Termux prefix: $PREFIX" ;;
-    *) warn "non-Termux prefix: $PREFIX" ;;
-  esac
-else
-  warn "PREFIX not set — Termux ke bahar ho?"
-fi
-
-command -v python3 >/dev/null 2>&1 || die "python3 chahiye: pkg install python"
-command -v curl    >/dev/null 2>&1 || die "curl chahiye: pkg install curl"
-ok "python3 + curl present"
-
-if [ "$WARP_OK" = 1 ]; then
-if ! command -v proot >/dev/null 2>&1; then
-  say "proot install kar raha hoon..."
-  if command -v pkg >/dev/null 2>&1; then
-    pkg install -y proot >/dev/null 2>&1 || die "proot install fail — 'pkg install proot' chalao"
+if [ "$OUC_OS" = android ]; then
+  if [ -n "${PREFIX:-}" ]; then
+    case "$PREFIX" in
+      *com.termux*) ok "Termux prefix: $PREFIX" ;;
+      *) warn "non-Termux prefix: $PREFIX" ;;
+    esac
   else
-    die "proot missing — manually install karo"
+    warn "PREFIX not set — Termux ke bahar ho?"
   fi
-fi
-ok "proot: $(command -v proot)"
 else
-  warn "proot skip — WARP tunnel is off on $ARCH"
+  ok "host: $(uname -s 2>/dev/null) $(uname -r 2>/dev/null)"
 fi
 
-CERT="${PREFIX:-/data/data/com.termux/files/usr}/etc/tls/cert.pem"
-if [ -s "$CERT" ]; then
-  ok "CA bundle present"
+command -v curl >/dev/null 2>&1 || die "curl chahiye"
+ok "curl present"
+if command -v python3 >/dev/null 2>&1; then
+  HAVE_PY=1; ok "python3 present"
 else
-  warn "CA bundle missing — 'pkg install ca-certificates'"
+  HAVE_PY=0; warn "python3 missing — config/plugin edits shell fallback se honge"
+fi
+
+if [ "$WARP_OK" = 1 ] && [ "$OUC_USE_PROOT" = 1 ]; then
+  if ! command -v proot >/dev/null 2>&1; then
+    say "proot install kar raha hoon..."
+    if command -v pkg >/dev/null 2>&1; then
+      pkg install -y proot >/dev/null 2>&1 || die "proot install fail — 'pkg install proot' chalao"
+    else
+      die "proot missing — manually install karo"
+    fi
+  fi
+  ok "proot: $(command -v proot)"
+else
+  ok "proot not needed on $OUC_OS"
+fi
+
+if [ -n "$OUC_CA" ] && [ -s "$OUC_CA" ]; then
+  ok "CA bundle: $OUC_CA"
+else
+  warn "CA bundle not found — TLS verify issues aa sakte hain"
 fi
 
 # ---------------------------------------------------------------- 2. opencode
 section "opencode"
 REAL=""
-for c in /data/data/com.termux/files/usr/bin/opencode \
-         "${PREFIX:-/data/data/com.termux/files/usr}/bin/opencode" \
-         "$HOME/.opencode/bin/opencode"; do
+oc_candidates() {
+  printf '%s\n' \
+    /data/data/com.termux/files/usr/bin/opencode \
+    "${PREFIX:-/data/data/com.termux/files/usr}/bin/opencode" \
+    "$HOME/.opencode/bin/opencode" \
+    "$HOME/.opencode/bin/opencode.exe" \
+    "$HOME/.local/bin/opencode" \
+    /usr/local/bin/opencode \
+    /usr/bin/opencode
+}
+for c in $(oc_candidates); do
+  case "$c" in
+    "$HOME/.local/bin/opencode")
+      grep -q "opencode-unlimited-warp" "$c" 2>/dev/null && continue ;;
+  esac
   [ -x "$c" ] && REAL="$c" && break
 done
+if [ -z "$REAL" ] && command -v opencode >/dev/null 2>&1; then
+  REAL="$(command -v opencode)"
+fi
 
 if [ -z "$REAL" ] && [ "$NO_OPENCODE" = 0 ]; then
   warn "opencode install nahi hai — auto-install try kar raha hoon"
   if [ -x "$SRC/scripts/install-opencode.sh" ]; then
     bash "$SRC/scripts/install-opencode.sh" || true
   fi
-  for c in /data/data/com.termux/files/usr/bin/opencode \
-           "${PREFIX:-/data/data/com.termux/files/usr}/bin/opencode" \
-           "$HOME/.opencode/bin/opencode"; do
+  for c in $(oc_candidates); do
     [ -x "$c" ] && REAL="$c" && break
   done
 fi
@@ -148,27 +172,27 @@ fi
 
 # ---------------------------------------------------------------- 3. files
 section "Runtime files"
-if [ "$WARP_OK" = 1 ]; then
-if [ -f "$SRC/bin/warp-minimal.sha256" ]; then
-  if CHECK_OUT=$(cd "$SRC" && sha256sum -c bin/warp-minimal.sha256 2>&1); then
-    ok "binary checksum verified"
-  else
-    say "$CHECK_OUT"
-    die "warp-minimal checksum mismatch — file corrupt"
-  fi
-else
-  warn "checksum file missing — verify skipped"
-fi
-else
-  warn "warp-minimal checksum skip (no arm64 tunnel on $ARCH)"
-fi
-
 mkdir -p "$DEST"/{bin,scripts,etc,logs,run,guard,plugin}
 if [ "$WARP_OK" = 1 ]; then
-  cp "$SRC/bin/warp-minimal" "$DEST/bin/warp-minimal"
-  rm -f "$DEST/.no-warp"
+  say "warp-minimal: $OUC_BIN_NAME ($OUC_OS/$OUC_ARCH)"
+  if ouc_ensure_binary "$SRC" "$DEST/bin/$OUC_BIN_NAME"; then
+    ok "warp-minimal ready ($("$DEST/bin/$OUC_BIN_NAME" -version 2>/dev/null | head -n1))"
+    rm -f "$DEST/.no-warp"
+  else
+    rc=$?
+    case "$rc" in
+      1) warn "download fail — GitHub/network check karo" ;;
+      3) warn "checksum mismatch — download corrupt, retry" ;;
+      4) warn "extract fail — tar/unzip missing?" ;;
+      5) warn "binary archive me nahi mila" ;;
+      *) warn "binary setup fail (code $rc)" ;;
+    esac
+    WARP_OK=0
+    : > "$DEST/.no-warp"
+    warn "lane direct mode me chalega (no WARP egress)"
+  fi
 else
-  rm -f "$DEST/bin/warp-minimal"
+  rm -f "$DEST/bin/warp-minimal" "$DEST/bin/warp-minimal.exe"
   : > "$DEST/.no-warp"
 fi
 cp "$SRC/bin/opencode-shim" "$DEST/bin/opencode-shim"
@@ -180,31 +204,47 @@ cp "$SRC/uninstall-warp-lane.sh" "$DEST/scripts/uninstall-warp-lane.sh" 2>/dev/n
 # freecode was retired — purge any leftover runtime copy
 [ -d "$DEST/freecode" ] && rm -rf "$DEST/freecode"
 chmod 700 "$DEST/bin/opencode-shim" "$DEST/scripts/"*.sh
-[ -f "$DEST/bin/warp-minimal" ] && chmod 700 "$DEST/bin/warp-minimal"
+[ -f "$DEST/bin/$OUC_BIN_NAME" ] && chmod 700 "$DEST/bin/$OUC_BIN_NAME"
 cp "$SRC/scripts/oc-ver" "$DEST/scripts/oc-ver" 2>/dev/null && chmod 700 "$DEST/scripts/oc-ver"
 chmod 700 "$DEST/scripts/config-util.py" 2>/dev/null || true
 ok "runtime → $DEST"
 
-python3 - "$DEST" <<'PY'
+if [ "$HAVE_PY" = 1 ]; then
+python3 - "$DEST" "$PORT" <<'PYCFG'
 import json, os, sys
-dest = sys.argv[1]
+dest, port = sys.argv[1], sys.argv[2]
 cfg = {
-    "listen": "127.0.0.1:8789",
+    "listen": "127.0.0.1:%s" % port,
     "pool_size": 2,
     "stack": "ipv6",
     "log_path": os.path.join(dest, "logs", "warp-minimal.log"),
 }
 json.dump(cfg, open(os.path.join(dest, "config.json"), "w"), indent=2)
-PY
-
-TERMUX_ETC="${PREFIX:-/data/data/com.termux/files/usr}/etc"
-if [ -s "$TERMUX_ETC/resolv.conf" ]; then
-  cp "$TERMUX_ETC/resolv.conf" "$DEST/etc/resolv.conf"
+PYCFG
 else
-  printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$DEST/etc/resolv.conf"
+  cat > "$DEST/config.json" <<JSON
+{
+  "listen": "127.0.0.1:$PORT",
+  "pool_size": 2,
+  "stack": "ipv6",
+  "log_path": "$DEST/logs/warp-minimal.log"
+}
+JSON
 fi
-printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
-ok "config + DNS files ready"
+
+if [ "$OUC_USE_PROOT" = 1 ]; then
+  TERMUX_ETC="${PREFIX:-/data/data/com.termux/files/usr}/etc"
+  if [ -s "$TERMUX_ETC/resolv.conf" ]; then
+    cp "$TERMUX_ETC/resolv.conf" "$DEST/etc/resolv.conf"
+  else
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$DEST/etc/resolv.conf"
+  fi
+  printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
+  ok "config + DNS files ready (proot bind)"
+else
+  rm -f "$DEST/etc/resolv.conf" "$DEST/etc/hosts"
+  ok "config ready (host DNS)"
+fi
 
 # ---------------------------------------------------------------- 4. tunnel
 section "WARP tunnel"
@@ -225,7 +265,7 @@ else
   warn "egress trace unexpected: ${TRACE:-no answer}"
 fi
 else
-  warn "tunnel off ($ARCH) — host network direct, koi proxy env nahi"
+  warn "tunnel off ($OUC_ARCH) — host network direct, koi proxy env nahi"
   bash "$DEST/scripts/warp-stop.sh" >/dev/null 2>&1 || true
 fi
 
@@ -280,13 +320,15 @@ if [ -n "$REAL" ]; then
     mkdir -p "$PLUGIN_DIR"
     cp -r "$SRC/plugin/opencode-warp-retry/." "$PLUGIN_DIR/"
     CFG="$(find_cfg || true)"
-    if [ -n "$CFG" ]; then
+    if [ -n "$CFG" ] && [ "$HAVE_PY" = 1 ]; then
       OUT="$(python3 "$CFG_TOOL" v2-add "$CFG" "$PLUGIN_DIR" "$PROXY" 2>&1 || true)"
       case "$OUT" in
         changed*)  ok "v2 retry plugin + config updated ($(basename "$CFG"))" ;;
         unchanged) ok "v2 retry plugin + config already set ($(basename "$CFG"))" ;;
         *)         warn "config update skipped: $OUT" ;;
       esac
+    elif [ -n "$CFG" ]; then
+      warn "python3 missing — add \"plugin\" to $CFG manually"
     else
       warn "opencode.json/.jsonc nahi mila — plugin copy only"
     fi
@@ -300,7 +342,7 @@ if [ -n "$REAL" ]; then
     cp "$SRC/plugin/opencode-unlimited-lane/index.ts" "$PLUGINS/opencode-unlimited-lane.ts"
     chmod 600 "$PLUGINS/opencode-unlimited-lane.ts"
     CFG="$(find_cfg || true)"
-    if [ -n "$CFG" ]; then
+    if [ -n "$CFG" ] && [ "$HAVE_PY" = 1 ]; then
       OUT="$(python3 "$CFG_TOOL" v1-compaction "$CFG" 2>&1 || true)"
       case "$OUT" in
         changed*)  ok "config updated ($(basename "$CFG")): compaction.auto on, v2-only plugins key removed" ;;
@@ -308,6 +350,8 @@ if [ -n "$REAL" ]; then
         *)         warn "config update skipped: $OUT" ;;
       esac
       ok "v1 lane plugin (all-model quota bypass + context guard)"
+    elif [ -n "$CFG" ]; then
+      warn "python3 missing — set compaction.auto=true in $CFG manually"
     else
       warn "opencode.json/.jsonc nahi mila — plugin copy only"
     fi
@@ -327,11 +371,11 @@ printf '\n'
 printf '  %s╭────────────────────────────────────────────────────────────╮%s\n' "$CG" "$C0"
 printf '    %sREADY%s  %s·  warp lane installed%s\n' "$CB" "$C0" "$CG" "$C0"
 printf '  %s╰────────────────────────────────────────────────────────────╯%s\n' "$CG" "$C0"
-printf '    %s%-10s%s %s\n' "$CGY" "lane" "$C0" "127.0.0.1:8789 · WARP egress"
+printf '    %s%-10s%s %s\n' "$CGY" "lane" "$C0" "127.0.0.1:$PORT · WARP egress"
 printf '    %s%-10s%s %s\n' "$CGY" "menu" "$C0" "opencode → 1 · status → 2 · doctor → 5"
 printf '    %s%-10s%s %s\n' "$CGY" "run" "$C0" "opencode   ·   opencode run \"...\""
 printf '    %s%-10s%s %s\n' "$CGY" "tools" "$C0" "oc · opencode-unlimited-hop · -doctor"
 printf '    %s%-10s%s %s\n' "$CGY" "time" "$C0" "${ELAPSED}s"
 printf '\n'
-printf '    %snote:%s Termux band/reboot hone par pehli opencode run lane khud start karegi.\n' "$CD" "$C0"
+printf '    %snote:%s Reboot/band ke baad pehli opencode run lane khud start karegi.\n' "$CD" "$C0"
 printf '\n'

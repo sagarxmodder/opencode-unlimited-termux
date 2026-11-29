@@ -1,10 +1,20 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # opencode-unlimited warp lane — launcher UI v3
 set -u
 
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+PKG_DIR="${OUC_PKG_DIR:-$(cd "$SELF_DIR/.." 2>/dev/null && pwd)}"
+[ -n "$PKG_DIR" ] || PKG_DIR="$SELF_DIR/.."
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
-PKG_DIR="${OUC_PKG_DIR:-/storage/emulated/0/opencode-unlimited-termux}"
+
+if [ -r "$SELF_DIR/platform.sh" ]; then
+  . "$SELF_DIR/platform.sh"
+else
+  OUC_BIN_NAME="warp-minimal"; OUC_USE_PROOT=0
+  [ -n "${PREFIX:-}" ] && case "$PREFIX" in *com.termux*) OUC_USE_PROOT=1 ;; esac
+fi
+BIN_NAME="${OUC_BIN_NAME:-warp-minimal}"
 LANE_NO_PROXY="localhost,127.0.0.1,::1,github.com,api.github.com,raw.githubusercontent.com,registry.npmjs.org,registry.npmjs.com,pypi.org,files.pythonhosted.org"
 MENU_VER="3.1"
 PLUGIN_LOG="$HOME/.config/opencode/memory/unlimited-tokens.log"
@@ -40,15 +50,16 @@ find_opencode() {
   # honour the oc-ver pin first, then the plain entry — version-agnostic
   if [ -r "$pin" ]; then IFS= read -r c < "$pin" || c=""; fi
   if [ -n "$c" ] && [ -x "$c" ]; then printf '%s\n' "$c"; return 0; fi
-  for c in "${PREFIX:-/data/data/com.termux/files/usr}/bin/opencode" \
-           "$HOME/.opencode/bin/opencode"; do
-    [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
+  for c in "${PREFIX:-}/bin/opencode" /usr/local/bin/opencode /usr/bin/opencode \
+           "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode"; do
+    [ -n "$c" ] && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
   done
+  c="$(command -v opencode 2>/dev/null)" && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
   return 1
 }
 
 health_json() { curl -s --noproxy '*' -m 2 "$PROXY/health" 2>/dev/null; }
-lane_running() { pgrep -f "$DEST/bin/warp-minimal" >/dev/null 2>&1; }
+lane_running() { pgrep -f "$DEST/bin/$BIN_NAME" >/dev/null 2>&1; }
 guard_running() { pgrep -f "$DEST/scripts/warp-guard.sh" >/dev/null 2>&1; }
 
 ACTIVE=0; HEALTHY=0; SERVED=0; STREAMS=0; COOLING=0; POOL=0
@@ -60,8 +71,9 @@ json_get() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)" 2>/de
 refresh_status() {
   local tmp H EJ TR T0 T1 pid
   OC="$(find_opencode || true)"
-  tmp="${TMPDIR:-${PREFIX:-/tmp}/tmp}/ocmenu.$$"
-  mkdir -p "$tmp" 2>/dev/null || tmp="/data/data/com.termux/files/usr/tmp"
+  tmp="${TMPDIR:-/tmp}/ocmenu.$$"
+  mkdir -p "$tmp" 2>/dev/null || tmp="${TMPDIR:-${PREFIX:-/tmp}/tmp}"
+  mkdir -p "$tmp" 2>/dev/null || true
 
   ( health_json > "$tmp/h" ) & local ph=$!
   ( curl -s --noproxy '*' -m 3 "$PROXY/exits" > "$tmp/e" 2>/dev/null ) & local pe=$!
@@ -74,7 +86,7 @@ refresh_status() {
     else
       printf 'missing\n' > "$tmp/v"
     fi ) & local pv=$!
-  ( "$DEST/bin/warp-minimal" -version 2>/dev/null | awk '{print $2}' > "$tmp/wv" ) & local pw=$!
+  ( "$DEST/bin/$BIN_NAME" -version 2>/dev/null | awk '{print $2}' > "$tmp/wv" ) & local pw=$!
   wait "$ph" "$pe" "$pt" "$pv" "$pw" 2>/dev/null
 
   H="$(cat "$tmp/h" 2>/dev/null)"
@@ -102,7 +114,7 @@ refresh_status() {
   WARP_VER="$(cat "$tmp/wv" 2>/dev/null)"
   guard_running && GUARD=1 || GUARD=0
 
-  UP=""; pid="$(cat "$DEST/run/warp-minimal.pid" 2>/dev/null)"
+  UP=""; pid="$(cat "$DEST/run/${BIN_NAME%.exe}.pid" 2>/dev/null)"
   if [ -n "$pid" ]; then
     local et
     et="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')"

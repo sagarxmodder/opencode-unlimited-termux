@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # heal — one pass that makes the lane match whatever opencode is installed.
 #
 # The launcher shim normally heals; this is the manual form (and what the menu

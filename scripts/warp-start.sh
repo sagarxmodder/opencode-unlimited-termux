@@ -1,13 +1,21 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# Start warp-minimal (under proot for /etc/resolv.conf) + the log guard.
+#!/usr/bin/env bash
+# Start warp-minimal + the log guard.
+# Android/Termux runs it under proot for /etc/resolv.conf; Linux, macOS and
+# Windows (Git Bash) run the binary directly.
 set -u
 
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
-BIN="$DEST/bin/warp-minimal"
-CONF="$DEST/config.json"
 RUN="$DEST/run"
 LOGS="$DEST/logs"
+CONF="$DEST/config.json"
+
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
+: "${OUC_BIN_NAME:=warp-minimal}"
+: "${OUC_USE_PROOT:=0}"
+
+BIN="${OUC_WARP_BIN:-$DEST/bin/$OUC_BIN_NAME}"
 mkdir -p "$RUN" "$LOGS" "$DEST/guard"
 
 if [ -t 1 ]; then
@@ -20,16 +28,16 @@ warn() { printf '        %s!%s %s\n' "$CY" "$C0" "$*"; }
 bad()  { printf '        %s✗%s %s\n' "$CR" "$C0" "$*"; }
 
 if [ -f "$DEST/.no-warp" ]; then
-  warn "warp-minimal not installed for this arch — tunnel off, lane direct chalta hai"
+  warn "warp-minimal not installed for this host — tunnel off, lane direct chalta hai"
   exit 0
 fi
 
-# Go (warp-minimal) must see Termux's CA bundle; some shells don't export it.
-CERT="${PREFIX:-/data/data/com.termux/files/usr}/etc/tls/cert.pem"
-if [ -s "$CERT" ]; then
-  export SSL_CERT_FILE="$CERT"
+if [ -n "${OUC_CA:-}" ]; then
+  export SSL_CERT_FILE="$OUC_CA"
 else
-  warn "CA bundle missing: $CERT — run: pkg install ca-certificates"
+  case "$OUC_OS" in
+    android) warn "CA bundle missing: $OUC_CA — run: pkg install ca-certificates" ;;
+  esac
 fi
 
 # healthy = server is up AND has at least one usable exit.
@@ -44,34 +52,36 @@ alive() {
   [ -n "$(curl -s --noproxy '*' -m 2 "$PROXY/health" 2>/dev/null)" ]
 }
 
-if healthy && pgrep -f "$DEST/bin/warp-minimal" >/dev/null 2>&1; then
+port="$(ouc_proxy_port "$PROXY")"
+
+if healthy && pgrep -f "$BIN -config" >/dev/null 2>&1; then
   ok "warp-minimal already running"
 else
-  if alive || pgrep -f "$DEST/bin/warp-minimal" >/dev/null 2>&1; then
+  if alive || pgrep -f "$BIN -config" >/dev/null 2>&1; then
     if alive; then
       warn "another instance owns $PROXY — restarting with this lane's config"
     else
       warn "stale warp-minimal process found — restarting"
     fi
-    pkill -f "$DEST/bin/warp-minimal" 2>/dev/null || true
-    pkill -x warp-minimal 2>/dev/null || true
-    pkill -f 'warp-minimal.*-config' 2>/dev/null || true
+    pkill -f "$BIN -config" 2>/dev/null || true
     k=0
     while alive && [ "$k" -lt 10 ]; do
       sleep 1
       k=$((k + 1))
     done
     if alive; then
-      bad "port 8789 still held after 10s — 'opencode-unlimited-stop' chalao"
+      bad "port $port still held after 10s — 'opencode-unlimited-stop' chalao"
       exit 1
     fi
     rm -f "$RUN/warp-minimal.pid"
     sleep 1
   fi
 
-  if ! command -v proot >/dev/null 2>&1; then
-    bad "proot missing: pkg install proot"
-    exit 1
+  if [ "$OUC_USE_PROOT" = 1 ]; then
+    if ! command -v proot >/dev/null 2>&1; then
+      bad "proot missing: pkg install proot"
+      exit 1
+    fi
   fi
   if [ ! -f "$BIN" ]; then
     bad "binary missing: $BIN"
@@ -86,22 +96,25 @@ else
     exit 1
   fi
 
-  if [ ! -s "$DEST/etc/resolv.conf" ]; then
-    mkdir -p "$DEST/etc"
-    if [ -s "${PREFIX:-/data/data/com.termux/files/usr}/etc/resolv.conf" ]; then
-      cp "${PREFIX:-/data/data/com.termux/files/usr}/etc/resolv.conf" "$DEST/etc/resolv.conf"
-    else
-      printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$DEST/etc/resolv.conf"
+  if [ "$OUC_USE_PROOT" = 1 ]; then
+    if [ ! -s "$DEST/etc/resolv.conf" ]; then
+      mkdir -p "$DEST/etc"
+      if [ -s "${PREFIX:-/data/data/com.termux/files/usr}/etc/resolv.conf" ]; then
+        cp "${PREFIX:-/data/data/com.termux/files/usr}/etc/resolv.conf" "$DEST/etc/resolv.conf"
+      else
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$DEST/etc/resolv.conf"
+      fi
     fi
+    if [ ! -s "$DEST/etc/hosts" ]; then
+      printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
+    fi
+    nohup proot \
+      -b "$DEST/etc/resolv.conf:/etc/resolv.conf" \
+      -b "$DEST/etc/hosts:/etc/hosts" \
+      "$BIN" -config "$CONF" >> "$LOGS/daemon.log" 2>&1 &
+  else
+    nohup "$BIN" -config "$CONF" >> "$LOGS/daemon.log" 2>&1 &
   fi
-  if [ ! -s "$DEST/etc/hosts" ]; then
-    printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
-  fi
-
-  nohup proot \
-    -b "$DEST/etc/resolv.conf:/etc/resolv.conf" \
-    -b "$DEST/etc/hosts:/etc/hosts" \
-    "$BIN" -config "$CONF" >> "$LOGS/daemon.log" 2>&1 &
   echo $! > "$RUN/warp-minimal.pid"
 
   [ -t 1 ] && printf '        %s…%s starting daemon (pid %s) ' "$CD" "$C0" "$(cat "$RUN/warp-minimal.pid")"
@@ -124,11 +137,13 @@ else
     if alive; then
       bad "server is up but 0 WARP exits (registration/API problem, not the port)"
     else
-      bad "nothing listening on 8789 either — daemon crashed at boot"
+      bad "nothing listening on $port either — daemon crashed at boot"
     fi
-    bad "hints: pkg install proot ca-certificates · internet/UDP 443 check karo · phir retry"
-    pkill -f "$DEST/bin/warp-minimal" 2>/dev/null || true
-    pkill -x warp-minimal 2>/dev/null || true
+    case "$OUC_OS" in
+      android) bad "hints: pkg install proot ca-certificates · internet/UDP 443 check karo · phir retry" ;;
+      *)       bad "hints: internet/UDP 443 check karo · logs dekho · phir retry" ;;
+    esac
+    pkill -f "$BIN -config" 2>/dev/null || true
     rm -f "$RUN/warp-minimal.pid"
     exit 1
   fi
@@ -136,8 +151,8 @@ else
   # pool size 2: give the second slot a few seconds, don't block forever
   j=0; EXITS=0
   while [ "$j" -lt 8 ]; do
-    EXITS=$(curl -s --noproxy '*' -m 3 "$PROXY/health" 2>/dev/null | python3 -c \
-      'import json,sys;print(json.load(sys.stdin).get("healthy",0))' 2>/dev/null)
+    EXITS=$(curl -s --noproxy '*' -m 3 "$PROXY/health" 2>/dev/null \
+      | grep -o '"healthy":[0-9]*' | head -n1 | cut -d: -f2)
     [ "${EXITS:-0}" -ge 2 ] && break
     sleep 1
     j=$((j + 1))

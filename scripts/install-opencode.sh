@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # Install opencode when the warp lane needs it.
 # Tries the Termux package first, then the official npm distribution,
 # verifies the binary actually runs, and prints manual options on failure.
