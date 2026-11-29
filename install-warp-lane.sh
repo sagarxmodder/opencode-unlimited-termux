@@ -180,6 +180,7 @@ cp "$SRC/uninstall-warp-lane.sh" "$DEST/scripts/uninstall-warp-lane.sh" 2>/dev/n
 # freecode was retired — purge any leftover runtime copy
 [ -d "$DEST/freecode" ] && rm -rf "$DEST/freecode"
 chmod 700 "$DEST/bin/opencode-shim" "$DEST/scripts/"*.sh
+[ -f "$DEST/bin/warp-minimal" ] && chmod 700 "$DEST/bin/warp-minimal"
 cp "$SRC/scripts/oc-ver" "$DEST/scripts/oc-ver" 2>/dev/null && chmod 700 "$DEST/scripts/oc-ver"
 chmod 700 "$DEST/scripts/config-util.py" 2>/dev/null || true
 ok "runtime → $DEST"

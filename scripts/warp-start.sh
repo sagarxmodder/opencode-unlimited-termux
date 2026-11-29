@@ -73,8 +73,16 @@ else
     bad "proot missing: pkg install proot"
     exit 1
   fi
-  if [ ! -x "$BIN" ]; then
+  if [ ! -f "$BIN" ]; then
     bad "binary missing: $BIN"
+    exit 1
+  fi
+  if [ ! -x "$BIN" ]; then
+    chmod 700 "$BIN" 2>/dev/null || true
+    [ -x "$BIN" ] && ok "fixed execute bit on warp-minimal"
+  fi
+  if [ ! -x "$BIN" ]; then
+    bad "binary not executable (chmod failed): $BIN"
     exit 1
   fi
 
