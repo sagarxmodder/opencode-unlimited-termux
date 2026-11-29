@@ -139,5 +139,5 @@ ouc_ensure_binary() {
 
 # ouc_proxy_port PROXY_URL -> port
 ouc_proxy_port() {
-  printf '%s\n' "${1:-http://127.0.0.1:8789}" | sed -E 's#^[a-z]+://##; s#/.*$##; s#.*:##'
+  printf '%s\n' "${1:-http://127.0.0.1:8789}" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#/.*$##; s#.*:##'
 }

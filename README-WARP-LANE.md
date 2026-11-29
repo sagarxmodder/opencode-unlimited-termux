@@ -145,6 +145,7 @@ because those hosts refuse or drop traffic coming from Cloudflare WARP exits
 |---|---|
 | `bin/warp-minimal` | WARP MASQUE proxy binary (per-platform, v0.4.0, SHA-256 verified) |
 | `scripts/platform.sh` | OS/arch detection, asset naming, checksum + download helpers |
+| `tests/run-tests.sh` | offline test harness (`bash tests/run-tests.sh`, no network needed) |
 | `bin/opencode-shim` | `~/.local/bin/opencode` as installed |
 | `zycron-ai/` | local-first AI chat + coding agent (free routing, approvals, workspace) |
 | `scripts/menu.sh` | main UI (1 opencode, 2 status, doctor/logs) |

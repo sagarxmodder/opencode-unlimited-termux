@@ -3,7 +3,8 @@
 set -u
 
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
-PKG_DIR="${OUC_PKG_DIR:-/storage/emulated/0/opencode-unlimited-termux}"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PKG_DIR="${OUC_PKG_DIR:-$(cd "$SELF_DIR/.." && pwd)}"
 # shellcheck source=platform.sh
 . "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
 BIN="${OUC_WARP_BIN:-$DEST/bin/$OUC_BIN_NAME}"

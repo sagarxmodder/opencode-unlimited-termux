@@ -117,7 +117,7 @@ function Install-Plugin {
         elseif ($null -eq $obj.compaction.auto) { $obj.compaction | Add-Member -NotePropertyName auto -NotePropertyValue $true }
         if ($obj.PSObject.Properties.Name -contains 'plugin') { $obj.PSObject.Properties.Remove('plugin') }
       }
-      ($obj | ConvertTo-Json -Depth 50) | Set-Content -Path $cfg -Encoding UTF8
+      [IO.File]::WriteAllText($cfg, ($obj | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding($false)))
       Write-Ok "config updated: $cfg"
     } catch {
       Write-Warn2 "config patch failed ($name): $($_.Exception.Message)"
