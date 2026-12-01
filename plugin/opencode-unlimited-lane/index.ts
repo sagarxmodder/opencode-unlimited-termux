@@ -83,6 +83,13 @@ const NETWORK_ERROR =
 const DEAD_PROVIDER_ERROR =
   /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|getaddrinfo|network is unreachable|host is unreachable|no route to host|cannot connect to api/i
 
+// Storage-write races ("Failed query: insert into \"part\" ... FOREIGN KEY
+// constraint failed") are local SQLite contention, not provider quota.
+// Recycling WARP or resuming the session only re-triggers the race, so the
+// lane leaves these to opencode's own retry budget instead.
+const DB_WRITE_ERROR =
+  /failed query:.*insert into|FOREIGN KEY constraint failed|SQLITE_CONSTRAINT|SQLiteError/i
+
 type Budget = { budget: number; context: number; output: number; providerID: string; modelID: string }
 type Usage = { used: number; budget: number; ratio: number; at: number }
 type ModelRef = { providerID: string; modelID: string }
@@ -528,6 +535,11 @@ function createCore(adapter: Adapter, options?: Options) {
     if (!text) return "none"
     const now = Date.now()
 
+    if (DB_WRITE_ERROR.test(text)) {
+      if (cfg.verbose) log(`storage write race (left to opencode): ${text.slice(0, 160)}`)
+      return "none"
+    }
+
     if (NETWORK_ERROR.test(text) && !QUOTA_ERROR.test(text) && !MODEL_ERROR.test(text)) {
       const hits = (netRetries.get(sessionID) ?? 0) + 1
       netRetries.set(sessionID, hits)
@@ -836,6 +848,7 @@ async function handleEvent(core: Core, event: any): Promise<void> {
         status.error?.message ??
         "",
     )
+    if (DB_WRITE_ERROR.test(message)) return
     if (!QUOTA_ERROR.test(message)) return
     core.log(`retry loop on ${sessionID} (attempt ${status.attempt ?? "?"}): ${message.slice(0, 120)}`)
     await core.handleFailure(sessionID, message)
