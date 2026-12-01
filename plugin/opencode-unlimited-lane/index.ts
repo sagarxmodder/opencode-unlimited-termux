@@ -851,7 +851,10 @@ async function handleEvent(core: Core, event: any): Promise<void> {
     if (DB_WRITE_ERROR.test(message)) return
     if (!QUOTA_ERROR.test(message)) return
     core.log(`retry loop on ${sessionID} (attempt ${status.attempt ?? "?"}): ${message.slice(0, 120)}`)
-    await core.handleFailure(sessionID, message)
+    // opencode is already retrying this step. Enqueuing another prompt here
+    // starts a second writer on the same session and can trip the
+    // "part" -> "message" foreign-key race, so leave the retry to opencode.
+    // The terminal session.error path below performs the model switch/resume.
     return
   }
 
