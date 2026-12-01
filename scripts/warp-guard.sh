@@ -6,6 +6,8 @@ set -u
 
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
 LOGF="$HOME/.local/share/opencode/log/opencode.log"
 STATE_DIR="$DEST/guard"
 OFF_FILE="$STATE_DIR/offset"
@@ -48,7 +50,7 @@ while true; do
       if [ $((NOW - LAST)) -ge "$COOLDOWN" ]; then
         echo "$NOW" > "$LAST_FILE"
         log "wall detected — recycling WARP exits"
-        if curl -s --noproxy '*' -m 10 -X POST "$PROXY/recycle" >/dev/null 2>&1; then
+        if ouc_backend_recycle "$DEST" "$PROXY"; then
           log "recycle requested"
         else
           log "recycle failed (daemon down?)"

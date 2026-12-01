@@ -20,12 +20,22 @@ param(
   [string]$Proxy   = $(if ($env:OUC_WARP_PROXY)   { $env:OUC_WARP_PROXY }   else { 'http://127.0.0.1:8789' }),
   [string]$Version = $(if ($env:OUC_WARP_VERSION) { $env:OUC_WARP_VERSION } else { 'v0.4.0' }),
   [string]$Repo    = 'Deury08/warp-minimal',
+  [string]$Backend = 'minimal',
   [switch]$NoOpencode,
   [switch]$NoPlugin,
   [switch]$NoEnv,
   [switch]$Autostart,
   [switch]$Uninstall
 )
+
+$Backend = $Backend.ToLowerInvariant()
+if ($Backend -notin @('minimal','usque')) { throw "unsupported backend: $Backend (minimal|usque)" }
+if ($Backend -eq 'usque') {
+  if ($Repo -eq 'Deury08/warp-minimal') { $Repo = 'Diniboy1123/usque' }
+  if ($Version -eq 'v0.4.0') { $Version = 'v4.2.1' }
+}
+$BinName = if ($Backend -eq 'usque') { 'usque.exe' } else { 'warp-minimal.exe' }
+$RunName = [IO.Path]::GetFileNameWithoutExtension($BinName)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
@@ -212,7 +222,8 @@ foreach ($d in @('bin','scripts','etc','logs','run','plugin')) {
   New-Item -ItemType Directory -Force -Path (Join-Path $Dest $d) | Out-Null
 }
 
-$asset = "warp-minimal_${Version}_windows_${arch}.zip"
+$assetVer = if ($Backend -eq "usque") { $Version -replace "^v","" } else { $Version }
+$asset = "{0}_{1}_windows_{2}.zip" -f ($BinName -replace "\.exe$",""), $assetVer, $arch
 $base  = "https://github.com/$Repo/releases/download/$Version"
 $tmp   = Join-Path $env:TEMP ("ouc-wm-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -232,10 +243,10 @@ try {
   Write-Ok 'checksum verified'
 
   Expand-Archive -Path (Join-Path $tmp 'pkg.zip') -DestinationPath (Join-Path $tmp 'x') -Force
-  $exe = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Filter 'warp-minimal.exe' | Select-Object -First 1
+  $exe = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Filter $BinName | Select-Object -First 1
   if (-not $exe) { throw 'warp-minimal.exe not found in archive' }
-  Copy-Item $exe.FullName (Join-Path $Dest 'bin\warp-minimal.exe') -Force
-  Write-Ok "warp-minimal.exe -> $Dest\bin"
+  Copy-Item $exe.FullName (Join-Path $Dest "bin\$BinName") -Force
+  Write-Ok "$BinName -> $Dest\bin"
 } finally {
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -244,10 +255,11 @@ $cfg = [ordered]@{
   listen    = "127.0.0.1:$Port"
   pool_size = 2
   stack     = 'ipv6'
-  log_path  = (Join-Path $Dest 'logs\warp-minimal.log')
+  log_path  = (Join-Path $Dest "logs\$RunName.log")
 }
 [IO.File]::WriteAllText((Join-Path $Dest 'config.json'), ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 Write-Ok "config.json (listen 127.0.0.1:$Port)"
+$Backend | Set-Content -Path (Join-Path $Dest "backend") -Encoding ASCII
 
 # runtime helper scripts (self-contained; no repo needed after install)
 $scripts = Join-Path $Dest 'scripts'

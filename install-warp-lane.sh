@@ -12,24 +12,40 @@ set -u
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
+NO_OPENCODE=0
+OUC_WARP_BACKEND="${OUC_WARP_BACKEND:-minimal}"
+for arg in "$@"; do
+  case "$arg" in
+    --no-opencode) NO_OPENCODE=1 ;;
+    --backend)
+      # handled below via --backend= form only; shift not possible in for
+      ;;
+    --backend=*) OUC_WARP_BACKEND="${arg#--backend=}" ;;
+    -h|--help)
+      printf '\n  opencode unlimited · warp lane installer\n\n'
+      printf '  usage: bash install-warp-lane.sh [--no-opencode] [--backend minimal|usque]\n\n'
+      printf '    --no-opencode        lane install karo, opencode install skip\n'
+      printf '    --backend minimal|usque  WARP backend (default minimal)\n'
+      printf '    -h, --help           yeh help\n\n'
+      exit 0 ;;
+  esac
+done
+# support "--backend usque" (space form)
+i=0
+args=("$@")
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--backend" ]; then
+    OUC_WARP_BACKEND="${args[$((i+1))]:-minimal}"
+    i=$((i+2)); continue
+  fi
+  i=$((i+1))
+done
 
+export OUC_WARP_BACKEND
 # shellcheck source=scripts/platform.sh
 . "$SRC/scripts/platform.sh" || { printf 'platform.sh missing\n' >&2; exit 1; }
 PORT="$(ouc_proxy_port "${OUC_WARP_PROXY:-http://127.0.0.1:8789}")"
 PROXY="http://127.0.0.1:$PORT"
-NO_OPENCODE=0
-
-for arg in "$@"; do
-  case "$arg" in
-    --no-opencode) NO_OPENCODE=1 ;;
-    -h|--help)
-      printf '\n  opencode unlimited · warp lane installer\n\n'
-      printf '  usage: bash install-warp-lane.sh [--no-opencode]\n\n'
-      printf '    --no-opencode   lane install karo, opencode install skip\n'
-      printf '    -h, --help      yeh help\n\n'
-      exit 0 ;;
-  esac
-done
 
 if [ -t 1 ]; then
   C0=$'\033[0m'; CB=$'\033[1m'; CD=$'\033[2m'
@@ -74,13 +90,13 @@ case "$OUC_OS" in
   windows) die "Windows par install-windows.ps1 use karo (Git Bash me mat chalao)" ;;
   *) die "unsupported platform: $(uname -s 2>/dev/null) / $(uname -m 2>/dev/null)" ;;
 esac
-case "$OUC_ARCH" in
-  arm64|amd64) ok "architecture: $OUC_ARCH (native warp-minimal)" ;;
-  *)
-    WARP_OK=0
-    warn "architecture: $OUC_ARCH — koi upstream asset nahi"
-    warn "WARP tunnel skipped: lane runs direct (failover + context guard still active)" ;;
-esac
+if ouc_asset_supported; then
+  ok "architecture: $OUC_ARCH (backend=$OUC_WARP_BACKEND)"
+else
+  WARP_OK=0
+  warn "architecture: $OUC_ARCH — no upstream asset for $OUC_WARP_BACKEND"
+  warn "WARP tunnel skipped: lane runs direct (failover + context guard still active)"
+fi
 
 if [ "$OUC_OS" = android ]; then
   if [ -n "${PREFIX:-}" ]; then
@@ -174,9 +190,9 @@ fi
 section "Runtime files"
 mkdir -p "$DEST"/{bin,scripts,etc,logs,run,guard,plugin}
 if [ "$WARP_OK" = 1 ]; then
-  say "warp-minimal: $OUC_BIN_NAME ($OUC_OS/$OUC_ARCH)"
+  say "backend: $OUC_BIN_NAME ($OUC_OS/$OUC_ARCH)"
   if ouc_ensure_binary "$SRC" "$DEST/bin/$OUC_BIN_NAME"; then
-    ok "warp-minimal ready ($("$DEST/bin/$OUC_BIN_NAME" -version 2>/dev/null | head -n1))"
+    ok "$OUC_BIN_NAME ready ($(ouc_bin_version "$DEST/bin/$OUC_BIN_NAME"))"
     rm -f "$DEST/.no-warp"
   else
     rc=$?
@@ -192,7 +208,7 @@ if [ "$WARP_OK" = 1 ]; then
     warn "lane direct mode me chalega (no WARP egress)"
   fi
 else
-  rm -f "$DEST/bin/warp-minimal" "$DEST/bin/warp-minimal.exe"
+  rm -f "$DEST/bin/$OUC_BIN_NAME"
   : > "$DEST/.no-warp"
 fi
 cp "$SRC/bin/opencode-shim" "$DEST/bin/opencode-shim"
@@ -207,10 +223,12 @@ chmod 700 "$DEST/bin/opencode-shim" "$DEST/scripts/"*.sh
 [ -f "$DEST/bin/$OUC_BIN_NAME" ] && chmod 700 "$DEST/bin/$OUC_BIN_NAME"
 cp "$SRC/scripts/oc-ver" "$DEST/scripts/oc-ver" 2>/dev/null && chmod 700 "$DEST/scripts/oc-ver"
 chmod 700 "$DEST/scripts/config-util.py" 2>/dev/null || true
+printf '%s\n' "$OUC_WARP_BACKEND" > "$DEST/backend"
 ok "runtime → $DEST"
 
-if [ "$HAVE_PY" = 1 ]; then
-python3 - "$DEST" "$PORT" <<'PYCFG'
+if [ "$OUC_WARP_BACKEND" = minimal ]; then
+  if [ "$HAVE_PY" = 1 ]; then
+  python3 - "$DEST" "$PORT" <<'PYCFG'
 import json, os, sys
 dest, port = sys.argv[1], sys.argv[2]
 cfg = {
@@ -221,8 +239,8 @@ cfg = {
 }
 json.dump(cfg, open(os.path.join(dest, "config.json"), "w"), indent=2)
 PYCFG
-else
-  cat > "$DEST/config.json" <<JSON
+  else
+    cat > "$DEST/config.json" <<JSON
 {
   "listen": "127.0.0.1:$PORT",
   "pool_size": 2,
@@ -230,6 +248,10 @@ else
   "log_path": "$DEST/logs/warp-minimal.log"
 }
 JSON
+  fi
+else
+  rm -f "$DEST/config.json"
+  ok "usque config will be created on first start"
 fi
 
 if [ "$OUC_USE_PROOT" = 1 ]; then

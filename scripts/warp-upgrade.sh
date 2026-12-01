@@ -8,7 +8,7 @@ PKG_DIR="${OUC_PKG_DIR:-$(cd "$SELF_DIR/.." && pwd)}"
 # shellcheck source=platform.sh
 . "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
 BIN="${OUC_WARP_BIN:-$DEST/bin/$OUC_BIN_NAME}"
-REPO="$OUC_WARP_REPO"
+REPO="$OUC_BACKEND_REPO"
 API="https://api.github.com/repos/$REPO/releases/latest"
 
 if [ -t 1 ]; then
@@ -23,9 +23,9 @@ bad()  { printf '        %s✗%s %s\n' "$CR" "$C0" "$*"; }
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
-printf '\n   %sCHECK UPDATES%s  %s·  warp-minimal%s\n\n' "$CD" "$C0" "$CD" "$C0"
+printf '\n   %sCHECK UPDATES%s  %s·  %s%s\n\n' "$CD" "$C0" "$CD" "$OUC_BIN_NAME" "$C0"
 
-CURRENT="$("$BIN" -version 2>/dev/null | awk '{print $2}')"
+CURRENT="$(ouc_bin_version "$BIN")"
 [ -n "$CURRENT" ] || CURRENT="unknown"
 
 LATEST="$(curl -fsSL --noproxy '*' -m 20 -H 'User-Agent: opencode-unlimited' "$API" 2>/dev/null \
@@ -57,8 +57,12 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/warp-upgrade.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
-ASSET="warp-minimal_${LATEST}_${OUC_OS}_${OUC_ARCH}"
-case "$OUC_OS" in windows) EXT=zip ;; *) EXT=tar.gz ;; esac
+case "$OUC_WARP_BACKEND" in
+  usque) VER_NOV="${LATEST#v}" ;;
+  *)     VER_NOV="$LATEST" ;;
+esac
+ASSET="${OUC_BIN_NAME%.exe}_${VER_NOV}_${OUC_OS}_${OUC_ARCH}"
+EXT="$(ouc_archive_ext)"
 URL="https://github.com/$REPO/releases/download/$LATEST/${ASSET}.${EXT}"
 SUMURL="https://github.com/$REPO/releases/download/$LATEST/checksums.txt"
 
@@ -90,12 +94,12 @@ fi
 NEW="$(find "$TMP/x" -type f -name "$OUC_BIN_NAME" | head -n1)"
 [ -n "$NEW" ] || { bad "binary archive mein nahi mila"; exit 1; }
 
-BACKUP="$DEST/bin/warp-minimal.bak.$(date +%Y%m%d-%H%M%S)"
+BACKUP="$DEST/bin/${OUC_BIN_NAME}.bak.$(date +%Y%m%d-%H%M%S)"
 cp "$BIN" "$BACKUP" 2>/dev/null || true
 
 bash "$DEST/scripts/warp-stop.sh" >/dev/null 2>&1 || true
 cp "$NEW" "$BIN" && chmod 700 "$BIN" || { bad "replace fail"; exit 1; }
-ouc_sha256 "$BIN" > "$DEST/bin/warp-minimal.sha256" 2>/dev/null || true
+ouc_sha256 "$BIN" > "$DEST/bin/${OUC_BIN_NAME}.sha256" 2>/dev/null || true
 
 printf '        %s…%s starting upgraded daemon ' "$CD" "$C0"
 if ! bash "$DEST/scripts/warp-start.sh" >/dev/null 2>&1; then
@@ -117,8 +121,8 @@ fi
 
 # keep the /sdcard distribution copy in sync when writable
 if [ -d "$PKG_DIR/bin" ]; then
-  if cp "$BIN" "$PKG_DIR/bin/warp-minimal" 2>/dev/null; then
-    (cd "$PKG_DIR" && sha256sum bin/warp-minimal > bin/warp-minimal.sha256) 2>/dev/null || true
+  if cp "$BIN" "$PKG_DIR/bin/$OUC_BIN_NAME" 2>/dev/null; then
+    (cd "$PKG_DIR" && sha256sum "bin/$OUC_BIN_NAME" > "bin/${OUC_BIN_NAME}.sha256") 2>/dev/null || true
     ok "package copy updated"
   fi
 fi

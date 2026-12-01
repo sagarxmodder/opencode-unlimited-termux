@@ -11,6 +11,9 @@ set -u
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
 REAL="${OUC_REAL_BIN:-}"
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
+: "${OUC_BIN_NAME:=warp-minimal}"
 
 if [ ! -d "$DEST" ]; then
   echo "[x] lane not installed: $DEST" >&2
@@ -79,10 +82,10 @@ fi
 
 if [ -f "$DEST/.no-warp" ]; then
   PROXY=""
-  echo "[lane] warp-minimal not available on this arch — running direct" >&2
+  echo "[lane] WARP backend not available on this host — running direct" >&2
 else
 lane_healthy() {
-  curl -s --noproxy '*' -m 1 "$PROXY/health" 2>/dev/null | grep -q '"healthy":[1-9]'
+  ouc_backend_healthy "$PROXY"
 }
 
 # Hot path never blocks: the guard owns restarting/repairing the tunnel. If it

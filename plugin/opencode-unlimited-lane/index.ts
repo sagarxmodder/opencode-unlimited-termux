@@ -10,11 +10,19 @@
 // Behaviour in both versions:
 //   quota / 429 / 5xx     -> rotate WARP /64, retry the same model
 //   model unavailable     -> switch to the next free model and continue
-//   network reset/timeout -> retry, rotate on repeated hits
+//   free-tier wall        -> wall that model for wallCooldownMs, switch away
+//   network reset/timeout -> retry, rotate, then drop the dead provider
 //   context wall          -> cap output tokens, handoff, compact
 //   stops mid-way         -> resume with a synthetic "continue"
 
-import { appendFileSync, chmodSync, mkdirSync, readlinkSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, join } from "node:path"
 
 type Options = {
@@ -27,6 +35,9 @@ type Options = {
   proxyUrl?: string
   maxRetries?: number // 0 = unlimited
   retryCooldownMs?: number
+  networkSwitchAfter?: number
+  wallCooldownMs?: number
+  providerCooldownMs?: number
   logFile?: string
   memoryDir?: string
   verbose?: boolean
@@ -42,6 +53,9 @@ const DEFAULTS = {
   proxyUrl: "http://127.0.0.1:8789",
   maxRetries: 0,
   retryCooldownMs: 15_000,
+  networkSwitchAfter: 3,
+  wallCooldownMs: 1_800_000,
+  providerCooldownMs: 600_000,
   verbose: false,
 }
 
@@ -62,6 +76,12 @@ const FREE_TIER_ERROR =
 
 const NETWORK_ERROR =
   /ECONNRESET|ECONNREFUSED|socket|fetch failed|cannot connect to api|network|timeout|timed out|proxy refused|econnaborted|etimedout/i
+
+// Endpoint-level failures: the provider's own API is unreachable (refused,
+// DNS gone, no route). Rotating the exit IP cannot fix these, so after a few
+// hits the lane drops the whole provider for providerCooldownMs.
+const DEAD_PROVIDER_ERROR =
+  /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|getaddrinfo|network is unreachable|host is unreachable|no route to host|cannot connect to api/i
 
 type Budget = { budget: number; context: number; output: number; providerID: string; modelID: string }
 type Usage = { used: number; budget: number; ratio: number; at: number }
@@ -182,6 +202,84 @@ function createCore(adapter: Adapter, options?: Options) {
   const resumes = new Map<string, number>()
   const currentModel = new Map<string, ModelRef>()
 
+  // model walls survive restarts: "provider/model" -> walled-at
+  const walls = new Map<string, number>()
+  // providers whose endpoint refused connections: providerID -> dead-at
+  const deadProviders = new Map<string, number>()
+  const wallFile = home ? join(home, ".local/share/opencode/unlimited-lane-walls.json") : ""
+
+  function loadWalls() {
+    if (!wallFile) return
+    try {
+      const raw = JSON.parse(readFileSync(wallFile, "utf8"))
+      for (const [key, at] of Object.entries(raw?.walls ?? {})) {
+        const when = Number(at)
+        if (when > 0) walls.set(key, when)
+      }
+      for (const [key, at] of Object.entries(raw?.deadProviders ?? {})) {
+        const when = Number(at)
+        if (when > 0) deadProviders.set(key, when)
+      }
+    } catch {}
+  }
+
+  function saveWalls() {
+    if (!wallFile) return
+    try {
+      mkdirSync(dirname(wallFile), { recursive: true })
+      writeFileSync(
+        wallFile,
+        JSON.stringify({
+          walls: Object.fromEntries(walls),
+          deadProviders: Object.fromEntries(deadProviders),
+        }),
+      )
+    } catch {}
+  }
+
+  loadWalls()
+
+  function isAvailable(model: ModelRef, now = Date.now()): boolean {
+    const key = describe(model)
+    const walledAt = walls.get(key)
+    if (walledAt) {
+      if (now - walledAt >= cfg.wallCooldownMs) walls.delete(key)
+      else return false
+    }
+    const deadAt = deadProviders.get(model.providerID)
+    if (deadAt) {
+      if (now - deadAt >= cfg.providerCooldownMs) deadProviders.delete(model.providerID)
+      else return false
+    }
+    return true
+  }
+
+  function markWalled(model: ModelRef | null | undefined, why: string) {
+    if (!model) return
+    const key = describe(model)
+    walls.set(key, Date.now())
+    saveWalls()
+    log(`walled ${key} for ${Math.round(cfg.wallCooldownMs / 1000)}s (${why})`)
+  }
+
+  function markProviderDead(providerID: string | undefined, why: string) {
+    if (!providerID) return
+    deadProviders.set(providerID, Date.now())
+    saveWalls()
+    log(
+      `provider ${providerID} unreachable, cooling down ${Math.round(cfg.providerCooldownMs / 1000)}s (${why})`,
+    )
+  }
+
+  function clearWall(model: ModelRef | null | undefined) {
+    if (!model) return
+    let changed = false
+    if (walls.delete(describe(model))) changed = true
+    if (deadProviders.delete(model.providerID)) changed = true
+    if (changed) saveWalls()
+  }
+
+
   let modelCache: { at: number; list: ModelRef[] } | null = null
   let recycling: Promise<boolean> | null = null
 
@@ -270,14 +368,16 @@ function createCore(adapter: Adapter, options?: Options) {
   }
 
   async function nextFreeModel(sessionID: string): Promise<ModelRef | null> {
-    const list = await freeFor()
+    const list = (await freeFor()).filter((item) => isAvailable(item))
     if (!list.length) return null
     const current = currentModel.get(sessionID)
     if (!current) return list[0]
     const index = list.findIndex(
       (item) => item.providerID === current.providerID && item.modelID === current.modelID,
     )
-    const next = index < 0 ? list[0] : list[(index + 1) % list.length]
+    if (index < 0) return list[0]
+    if (list.length < 2) return null
+    const next = list[(index + 1) % list.length]
     if (next.providerID === current.providerID && next.modelID === current.modelID) return null
     return next
   }
@@ -298,6 +398,11 @@ function createCore(adapter: Adapter, options?: Options) {
           return false
         }
         await sleep(1_500)
+        if (reason !== "model wall" && walls.size) {
+          walls.clear()
+          saveWalls()
+          log("cleared model walls after WARP recycle (fresh egress)")
+        }
         log("WARP pool recycled")
         return true
       } catch (error) {
@@ -393,12 +498,16 @@ function createCore(adapter: Adapter, options?: Options) {
     if (rotating.has(sessionID)) return null
     rotating.add(sessionID)
     try {
+      const previous = currentModel.get(sessionID)
       const next = await nextFreeModel(sessionID)
       if (!next) {
         log(`no free model available (${reason})`)
         return null
       }
-      log(`switching ${describe(currentModel.get(sessionID))} -> ${describe(next)} (${reason})`)
+      if (reason.includes("wall") || reason.includes("exhausted") || reason.includes("tier")) {
+        markWalled(previous, reason)
+      }
+      log(`switching ${describe(previous)} -> ${describe(next)} (${reason})`)
       currentModel.set(sessionID, next)
       await adapter.continue(sessionID, next)
       return next
@@ -425,6 +534,12 @@ function createCore(adapter: Adapter, options?: Options) {
       if (now - (lastNetwork.get(sessionID) ?? 0) < 5_000) return "none"
       lastNetwork.set(sessionID, now)
       log(`network hiccup #${hits}: ${text.slice(0, 160)}`)
+      if (DEAD_PROVIDER_ERROR.test(text) && hits >= 3) {
+        const dead = currentModel.get(sessionID)
+        markProviderDead(dead?.providerID, text.slice(0, 80))
+        const next = await switchToNext(sessionID, "provider unreachable")
+        if (next) return "retry"
+      }
       if (hits % 2 === 0) await rotateWarp("network")
       await continueSession(sessionID)
       return "retry"
@@ -552,19 +667,43 @@ function createCore(adapter: Adapter, options?: Options) {
     ]
   }
 
-  function estimateTokens(message: any): number {
-    const info = message?.info ?? {}
-    const t = info?.tokens
-    if (t && typeof t === "object") {
-      const used =
-        (t.input ?? 0) +
-        (t.output ?? 0) +
-        (t.reasoning ?? 0) +
-        (t.cache?.read ?? 0) +
-        (t.cache?.write ?? 0)
-      if (Number.isFinite(used) && used > 0) return Number(used)
+  // Per-message cost from its own content. info.tokens is the cumulative prompt
+  // size of the turn that produced the message, so summing it across the history
+  // over-counts by an order of magnitude; never use it here.
+  function textTokens(text: string): number {
+    let ascii = 0
+    let wide = 0
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) < 128) ascii += 1
+      else wide += 1
     }
-    return Math.ceil(messageText(message?.parts ?? []).length / 4) + 8
+    return Math.ceil(ascii / 4 + wide)
+  }
+
+  function partTokens(part: any): number {
+    if (!part || typeof part !== "object") return 0
+    if (part.type === "text" || part.type === "reasoning") return textTokens(String(part.text ?? ""))
+    if (part.type === "tool") {
+      const state = part.state ?? {}
+      let tokens = textTokens(String(part.tool ?? "")) + textTokens(String(state.title ?? ""))
+      for (const value of [state.input, state.output]) {
+        if (typeof value === "string") tokens += textTokens(value)
+        else if (value && typeof value === "object") {
+          try {
+            tokens += textTokens(JSON.stringify(value))
+          } catch {}
+        }
+      }
+      return tokens
+    }
+    if (part.type === "file") return 400
+    return 0
+  }
+
+  function estimateTokens(message: any): number {
+    let tokens = 4
+    for (const part of message?.parts ?? []) tokens += partTokens(part)
+    return tokens
   }
 
   // Pre-flight guard. The provider rejects the whole request when the prompt is
@@ -591,7 +730,7 @@ function createCore(adapter: Adapter, options?: Options) {
           ? message.parts.filter((part: any) => part?.type === "text")
           : []
         const text = parts.map((part: any) => String(part.text ?? "")).join("\n")
-        const keepChars = Math.max(2_000, Math.floor(room * 4 - 4_000))
+        const keepChars = Math.max(2_000, Math.floor(room * 3))
         message.parts = [
           {
             type: "text",
@@ -599,7 +738,7 @@ function createCore(adapter: Adapter, options?: Options) {
           },
         ]
         keep.unshift(index)
-        used = Math.ceil(keepChars / 4) + 64
+        used = estimateTokens(message)
         break
       }
       keep.unshift(index)
@@ -656,6 +795,8 @@ function createCore(adapter: Adapter, options?: Options) {
     continueSession,
     switchToNext,
     handleFailure,
+    markWalled,
+    clearWall,
     toolDefs,
     canResume: (sessionID: string) => (resumes.get(sessionID) ?? 0) < 3,
     noteResume: (sessionID: string) => resumes.set(sessionID, (resumes.get(sessionID) ?? 0) + 1),
@@ -768,6 +909,10 @@ async function handleEvent(core: Core, event: any): Promise<void> {
     return
   }
   if (info.summary) return
+
+  if (info.providerID && info.modelID) {
+    core.clearWall({ providerID: info.providerID, modelID: info.modelID })
+  }
 
   const tokens = info.tokens
   if (!tokens) return

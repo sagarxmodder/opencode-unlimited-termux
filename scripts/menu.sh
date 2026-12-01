@@ -75,8 +75,13 @@ refresh_status() {
   mkdir -p "$tmp" 2>/dev/null || tmp="${TMPDIR:-${PREFIX:-/tmp}/tmp}"
   mkdir -p "$tmp" 2>/dev/null || true
 
-  ( health_json > "$tmp/h" ) & local ph=$!
-  ( curl -s --noproxy '*' -m 3 "$PROXY/exits" > "$tmp/e" 2>/dev/null ) & local pe=$!
+  if ouc_backend_http; then
+    ( health_json > "$tmp/h" ) & local ph=$!
+    ( curl -s --noproxy '*' -m 3 "$PROXY/exits" > "$tmp/e" 2>/dev/null ) & local pe=$!
+  else
+    ( ouc_backend_healthy "$PROXY" && printf '{"healthy":1,"active":1,"cooling_down":0,"pool_size":1}' > "$tmp/h" || printf '' > "$tmp/h" ) & local ph=$!
+    ( printf '[]' > "$tmp/e" ) & local pe=$!
+  fi
   ( T0="$(date +%s%3N 2>/dev/null || echo 0)"
     curl -sS --noproxy "" -m 6 -x "$PROXY" https://www.cloudflare.com/cdn-cgi/trace > "$tmp/t" 2>/dev/null
     T1="$(date +%s%3N 2>/dev/null || echo 0)"
@@ -86,7 +91,7 @@ refresh_status() {
     else
       printf 'missing\n' > "$tmp/v"
     fi ) & local pv=$!
-  ( "$DEST/bin/$BIN_NAME" -version 2>/dev/null | awk '{print $2}' > "$tmp/wv" ) & local pw=$!
+  ( ouc_bin_version "$DEST/bin/$BIN_NAME" > "$tmp/wv" ) & local pw=$!
   wait "$ph" "$pe" "$pt" "$pv" "$pw" 2>/dev/null
 
   H="$(cat "$tmp/h" 2>/dev/null)"
@@ -307,7 +312,7 @@ logs_menu() {
     printf '  %s╰────────────────────────────────────────────────────────────╯%s\n' "$CU" "$C0"
     printf '\n'
     printf '    %s1%s  opencode.log        %s%s%s\n' "$CB" "$C0" "$CD" "$HOME/.local/share/opencode/log/opencode.log" "$C0"
-    printf '    %s2%s  warp-minimal.log    %s%s%s\n' "$CB" "$C0" "$CD" "$DEST/logs/warp-minimal.log" "$C0"
+    printf '    %s2%s  %s.log    %s%s%s\n' "$CB" "$C0" "$OUC_RUN_NAME" "$CD" "$DEST/logs/$OUC_RUN_NAME.log" "$C0"
     printf '    %s3%s  guard.log           %s%s%s\n' "$CB" "$C0" "$CD" "$DEST/logs/guard.log" "$C0"
     printf '    %s4%s  daemon.log          %s%s%s\n' "$CB" "$C0" "$CD" "$DEST/logs/daemon.log" "$C0"
     printf '    %s5%s  plugin.log          %s%s%s\n' "$CB" "$C0" "$CD" "$PLUGIN_LOG" "$C0"
@@ -316,7 +321,7 @@ logs_menu() {
     IFS= read -r c || return 0
     case "$c" in
       1) f="$HOME/.local/share/opencode/log/opencode.log" ;;
-      2) f="$DEST/logs/warp-minimal.log" ;;
+      2) f="$DEST/logs/$OUC_RUN_NAME.log" ;;
       3) f="$DEST/logs/guard.log" ;;
       4) f="$DEST/logs/daemon.log" ;;
       5) f="$PLUGIN_LOG" ;;

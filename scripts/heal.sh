@@ -25,6 +25,8 @@ set -u
 
 DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
 ENTRY="${PREFIX:-}/bin/opencode"
 BUILDS="$DEST/builds"
 PIN="$DEST/active-bin"
@@ -136,7 +138,7 @@ fingerprint() {
 
 # ------------------------------------------------------------------ tunnel
 tunnel_ok() {
-  curl -s --noproxy '*' -m 2 "$PROXY/health" 2>/dev/null | grep -q '"healthy":[1-9]'
+  ouc_backend_healthy "$PROXY"
 }
 
 ensure_tunnel() {

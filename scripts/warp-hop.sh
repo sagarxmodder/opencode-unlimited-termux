@@ -2,7 +2,11 @@
 # Manual identity rotation: recycle the WARP exit pool and show the new egress.
 set -u
 
+DEST="${OUC_WARP_DEST:-$HOME/.local/share/opencode-unlimited-warp}"
 PROXY="${OUC_WARP_PROXY:-http://127.0.0.1:8789}"
+
+# shellcheck source=platform.sh
+. "$DEST/scripts/platform.sh" 2>/dev/null || . "$(dirname "$0")/platform.sh"
 
 egress() {
   curl -sS --noproxy "" -m 15 -x "$PROXY" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null \
@@ -12,10 +16,12 @@ egress() {
 BEFORE="$(egress)"
 echo "old egress: ${BEFORE:-?}"
 
-if ! curl -s --noproxy '*' -m 10 -X POST "$PROXY/recycle" >/dev/null 2>&1; then
-  echo "[x] recycle failed — is warp-minimal running?" >&2
+if ! ouc_backend_recycle "$DEST" "$PROXY"; then
+  echo "[x] recycle failed — is the lane running?" >&2
   exit 1
 fi
+# usque recycle is stop+start; give the daemon a moment before polling.
+sleep 2
 echo "-- rotating WARP exits --"
 
 AFTER=""
