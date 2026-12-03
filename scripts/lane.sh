@@ -126,4 +126,10 @@ NO_PROXY_LIST="localhost,127.0.0.1,::1,api.github.com,github.com,raw.githubuserc
 export NO_PROXY="$NO_PROXY_LIST"
 export no_proxy="$NO_PROXY_LIST"
 
+# Strip the part->message FK that races on retry (opencode 1.19.5). Idempotent,
+# non-fatal; a migration that re-adds the FK gets repaired on the next launch.
+if [ -r "$DEST/scripts/fix-part-fk.py" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$DEST/scripts/fix-part-fk.py" >>"$DEST/logs/lane-heal.log" 2>&1 || true
+fi
+
 exec "$REAL" "$@"
