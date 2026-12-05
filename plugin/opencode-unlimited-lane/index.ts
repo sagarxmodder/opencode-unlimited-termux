@@ -526,6 +526,22 @@ function createCore(adapter: Adapter, options?: Options) {
     }
   }
 
+  // Stop the retry that is currently spinning on a walled model, then resume
+  // once on the next free model. Aborting first keeps a single writer on the
+  // session (a bare continue during retry raced the part/message insert).
+  async function abortAndSwitch(sessionID: string, reason: string): Promise<ModelRef | null> {
+    const now = Date.now()
+    if (now - (lastRetry.get(sessionID) ?? 0) < cfg.retryCooldownMs) return null
+    lastRetry.set(sessionID, now)
+    try {
+      await adapter.abort(sessionID)
+    } catch (error) {
+      log(`abort failed: ${errorText(error)}`)
+    }
+    await sleep(300)
+    return switchToNext(sessionID, reason)
+  }
+
   async function handleFailure(
     sessionID: string,
     error: any,
@@ -806,6 +822,7 @@ function createCore(adapter: Adapter, options?: Options) {
     compact,
     continueSession,
     switchToNext,
+    abortAndSwitch,
     handleFailure,
     markWalled,
     clearWall,
@@ -850,11 +867,17 @@ async function handleEvent(core: Core, event: any): Promise<void> {
     )
     if (DB_WRITE_ERROR.test(message)) return
     if (!QUOTA_ERROR.test(message)) return
+    if (status.error?.data?.providerID && status.error?.data?.modelID) {
+      core.currentModel.set(sessionID, {
+        providerID: status.error.data.providerID,
+        modelID: status.error.data.modelID,
+      })
+    }
     core.log(`retry loop on ${sessionID} (attempt ${status.attempt ?? "?"}): ${message.slice(0, 120)}`)
-    // opencode is already retrying this step. Enqueuing another prompt here
-    // starts a second writer on the same session and can trip the
-    // "part" -> "message" foreign-key race, so leave the retry to opencode.
-    // The terminal session.error path below performs the model switch/resume.
+    // The model is walled and opencode would keep retrying it. Abort that retry
+    // and resume once on the next free model instead of leaving it stuck.
+    const next = await core.abortAndSwitch(sessionID, "quota retry")
+    if (next) core.log(`retry switched to ${next.providerID}/${next.modelID}`)
     return
   }
 
