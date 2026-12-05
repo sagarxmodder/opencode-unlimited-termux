@@ -106,6 +106,12 @@ type Adapter = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// SDK calls against a server that is shutting down can hang forever; a
+// timed-out helper keeps the lane responsive instead of blocking the retry.
+function withTimeout<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([work.catch(() => fallback), sleep(ms).then(() => fallback)])
+}
+
 function providersFrom(res: any): any[] {
   const root = res?.data ?? res
   if (Array.isArray(root)) return root
@@ -336,7 +342,7 @@ function createCore(adapter: Adapter, options?: Options) {
   async function freeFor(): Promise<ModelRef[]> {
     if (modelCache && Date.now() - modelCache.at < 300_000) return modelCache.list
     try {
-      const list = listFreeModels(await adapter.listProviders())
+      const list = listFreeModels(await withTimeout(adapter.listProviders(), 10_000, [] as any[]))
       if (list.length) modelCache = { at: Date.now(), list }
       return list
     } catch (error) {
@@ -377,16 +383,21 @@ function createCore(adapter: Adapter, options?: Options) {
   }
 
   async function nextFreeModel(sessionID: string): Promise<ModelRef | null> {
-    const list = (await freeFor()).filter((item) => isAvailable(item))
-    if (!list.length) return null
+    const all = await freeFor()
+    if (!all.length) return null
+    const available = all.filter((item) => isAvailable(item))
+    // Every free model walled: keep rotating anyway instead of leaving the
+    // session stuck on a multi-hour retry. A wall may have reset server-side.
+    if (!available.length) log("all free models walled; rotating anyway")
+    const pool = available.length ? available : all
     const current = currentModel.get(sessionID)
-    if (!current) return list[0]
-    const index = list.findIndex(
+    if (!current) return pool[0]
+    const index = pool.findIndex(
       (item) => item.providerID === current.providerID && item.modelID === current.modelID,
     )
-    if (index < 0) return list[0]
-    if (list.length < 2) return null
-    const next = list[(index + 1) % list.length]
+    if (index < 0) return pool[0]
+    if (pool.length < 2) return null
+    const next = pool[(index + 1) % pool.length]
     if (next.providerID === current.providerID && next.modelID === current.modelID) return null
     return next
   }
@@ -531,12 +542,21 @@ function createCore(adapter: Adapter, options?: Options) {
   // Stop the retry that is currently spinning on a walled model, then resume
   // once on the next free model. Aborting first keeps a single writer on the
   // session (a bare continue during retry raced the part/message insert).
+  const ONE_SHOT = process.argv.includes("run")
+
   async function abortAndSwitch(sessionID: string, reason: string): Promise<ModelRef | null> {
     const now = Date.now()
     if (now - (lastRetry.get(sessionID) ?? 0) < cfg.retryCooldownMs) return null
     lastRetry.set(sessionID, now)
+    markWalled(currentModel.get(sessionID), reason)
+    if (ONE_SHOT) {
+      // `opencode run` disposes its whole instance when the session aborts,
+      // so switching would never happen; prompt the next model directly.
+      await sleep(250)
+      return switchToNext(sessionID, reason)
+    }
     try {
-      await adapter.abort(sessionID)
+      await withTimeout(adapter.abort(sessionID), 5_000, undefined)
     } catch (error) {
       log(`abort failed: ${errorText(error)}`)
     }
@@ -545,13 +565,9 @@ function createCore(adapter: Adapter, options?: Options) {
     if (adapter.statuses) {
       for (let attempt = 0; attempt < 12; attempt++) {
         await sleep(250)
-        try {
-          const statuses = await adapter.statuses()
-          const type = statuses?.[sessionID]?.type
-          if (type !== "retry" && type !== "busy") break
-        } catch {
-          break
-        }
+        const statuses = await withTimeout(adapter.statuses(), 1_500, {} as Record<string, any>)
+        const type = statuses?.[sessionID]?.type
+        if (!type || (type !== "retry" && type !== "busy")) break
       }
     } else {
       await sleep(300)
@@ -567,7 +583,7 @@ function createCore(adapter: Adapter, options?: Options) {
     if (!adapter.statuses) return 0
     let statuses: Record<string, any>
     try {
-      statuses = await adapter.statuses()
+      statuses = await withTimeout(adapter.statuses(), 5_000, {} as Record<string, any>)
     } catch (error) {
       log(`status sweep failed: ${errorText(error)}`)
       return 0
@@ -585,10 +601,8 @@ function createCore(adapter: Adapter, options?: Options) {
       )
       if (DB_WRITE_ERROR.test(message) || !FREE_TIER_ERROR.test(message)) continue
       if (!currentModel.get(sessionID) && adapter.lastModel) {
-        try {
-          const last = await adapter.lastModel(sessionID)
-          if (last) currentModel.set(sessionID, last)
-        } catch {}
+        const last = await withTimeout(adapter.lastModel(sessionID), 5_000, null as ModelRef | null)
+        if (last) currentModel.set(sessionID, last)
       }
       const next = await abortAndSwitch(sessionID, "quota sweep")
       if (next) {
