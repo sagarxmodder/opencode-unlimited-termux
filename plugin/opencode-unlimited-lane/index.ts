@@ -100,6 +100,8 @@ type Adapter = {
   compact(sessionID: string, providerID: string, modelID: string): Promise<any>
   abort(sessionID: string): Promise<any>
   continue(sessionID: string, model?: ModelRef): Promise<any>
+  statuses?(): Promise<Record<string, any>>
+  lastModel?(sessionID: string): Promise<ModelRef | null>
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -538,8 +540,63 @@ function createCore(adapter: Adapter, options?: Options) {
     } catch (error) {
       log(`abort failed: ${errorText(error)}`)
     }
-    await sleep(300)
+    // Wait until the abort has actually cleared the retry/busy state: a
+    // prompt sent while the old retry is still winding down races it.
+    if (adapter.statuses) {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await sleep(250)
+        try {
+          const statuses = await adapter.statuses()
+          const type = statuses?.[sessionID]?.type
+          if (type !== "retry" && type !== "busy") break
+        } catch {
+          break
+        }
+      }
+    } else {
+      await sleep(300)
+    }
     return switchToNext(sessionID, reason)
+  }
+
+  // A retry can already be scheduled (e.g. "retrying in 20h") before the
+  // plugin loads or before the event reaches us. Poll the server's session
+  // status once after startup and once a minute later, and abort+switch any
+  // retry that is stuck on a quota wall.
+  async function sweepRetries(): Promise<number> {
+    if (!adapter.statuses) return 0
+    let statuses: Record<string, any>
+    try {
+      statuses = await adapter.statuses()
+    } catch (error) {
+      log(`status sweep failed: ${errorText(error)}`)
+      return 0
+    }
+    let switched = 0
+    for (const [sessionID, status] of Object.entries(statuses ?? {})) {
+      if (status?.type !== "retry") continue
+      const message = String(
+        status.message ??
+          status.action?.reason ??
+          status.action?.message ??
+          status.error?.data?.message ??
+          status.error?.message ??
+          "",
+      )
+      if (DB_WRITE_ERROR.test(message) || !FREE_TIER_ERROR.test(message)) continue
+      if (!currentModel.get(sessionID) && adapter.lastModel) {
+        try {
+          const last = await adapter.lastModel(sessionID)
+          if (last) currentModel.set(sessionID, last)
+        } catch {}
+      }
+      const next = await abortAndSwitch(sessionID, "quota sweep")
+      if (next) {
+        log(`sweep switched ${sessionID} to ${describe(next)}`)
+        switched++
+      }
+    }
+    return switched
   }
 
   async function handleFailure(
@@ -823,6 +880,7 @@ function createCore(adapter: Adapter, options?: Options) {
     continueSession,
     switchToNext,
     abortAndSwitch,
+    sweepRetries,
     handleFailure,
     markWalled,
     clearWall,
@@ -1011,9 +1069,38 @@ async function v1Factory(input: any, rawOptions?: Options) {
         query: { directory },
       })
     },
+    async statuses() {
+      const res = await client.session.status()
+      const root = res?.data ?? res
+      return root && typeof root === "object" ? root : {}
+    },
+    async lastModel(sessionID) {
+      const res = await client.session.messages({ path: { id: sessionID }, query: { directory } })
+      const list = res?.data ?? res ?? []
+      const items = Array.isArray(list) ? list : []
+      for (let index = items.length - 1; index >= 0; index--) {
+        const info = items[index]?.info ?? {}
+        const providerID = info.providerID ?? info.model?.providerID
+        const modelID = info.modelID ?? info.model?.id
+        if (providerID && modelID) return { providerID, modelID }
+      }
+      return null
+    },
   }
 
   const core = createCore(adapter, rawOptions ?? {})
+
+  // Catch retries that were scheduled before the plugin loaded (a walled
+  // model can sit on "retrying in 20h"): sweep shortly after startup, again
+  // a minute later, then keep checking on a slow interval.
+  for (const delay of [10_000, 70_000]) {
+    setTimeout(() => {
+      core.sweepRetries().catch(() => {})
+    }, delay).unref?.()
+  }
+  setInterval(() => {
+    core.sweepRetries().catch(() => {})
+  }, 300_000).unref?.()
 
   const buildTools = async () => {
     const tool = await resolveV1Tool()
